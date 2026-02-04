@@ -14,7 +14,6 @@ Windows utility that types clipboard content character by character. Useful when
 - **Customizable hotkey** — default `Ctrl+Shift+V`
 - **Clipboard history** — stores recent entries, accessible from tray
 - **Escape to cancel** — stop typing at any moment
-- **Notifications** — shows how many characters were typed
 - **Portable** — config and history stored next to exe
 
 ## Installation
@@ -49,7 +48,6 @@ On first run, `config.json` is created:
     "key": "V"
   },
   "history_size": 5,
-  "notifications": true,
   "type_delay_ms": 10
 }
 ```
@@ -58,7 +56,6 @@ On first run, `config.json` is created:
 |-----------|-------------|
 | `hotkey` | Key combination to trigger typing |
 | `history_size` | Number of history entries (1-20) |
-| `notifications` | Show notifications after typing |
 | `type_delay_ms` | Delay between characters in ms (affects cancel speed) |
 
 ## License

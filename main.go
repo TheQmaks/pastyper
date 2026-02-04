@@ -32,9 +32,6 @@ var (
 	procIsClipboardFormatAvailable = user32.NewProc("IsClipboardFormatAvailable")
 	procGetClipboardSequenceNumber = user32.NewProc("GetClipboardSequenceNumber")
 
-	shell32              = windows.NewLazySystemDLL("shell32.dll")
-	procShell_NotifyIcon = shell32.NewProc("Shell_NotifyIconW")
-
 	kernel32            = windows.NewLazySystemDLL("kernel32.dll")
 	procGlobalLock      = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock    = kernel32.NewProc("GlobalUnlock")
@@ -59,15 +56,8 @@ const (
 
 	VK_CONTROL = 0x11
 	VK_SHIFT   = 0x10
-	VK_ALT     = 0x12
-	VK_ESCAPE  = 0x1B
-
-	NIM_MODIFY    = 0x00000001
-	NIF_INFO      = 0x00000010
-	NIF_ICON      = 0x00000002
-	NIF_TIP       = 0x00000004
-	NIIF_INFO     = 0x00000001
-	NOTIFYICON_V3 = 3
+	VK_ALT    = 0x12
+	VK_ESCAPE = 0x1B
 )
 
 type KBDLLHOOKSTRUCT struct {
@@ -102,33 +92,13 @@ type Config struct {
 		Alt   bool   `json:"alt"`
 		Key   string `json:"key"`
 	} `json:"hotkey"`
-	HistorySize   int  `json:"history_size"`
-	Notifications bool `json:"notifications"`
-	TypeDelayMs   int  `json:"type_delay_ms"`
+	HistorySize int `json:"history_size"`
+	TypeDelayMs int `json:"type_delay_ms"`
 }
 
 // HistoryData for persistent storage
 type HistoryData struct {
 	Items []string `json:"items"`
-}
-
-// NOTIFYICONDATAW for balloon notifications
-type NOTIFYICONDATAW struct {
-	CbSize           uint32
-	HWnd             uintptr
-	UID              uint32
-	UFlags           uint32
-	UCallbackMessage uint32
-	HIcon            uintptr
-	SzTip            [128]uint16
-	DwState          uint32
-	DwStateMask      uint32
-	SzInfo           [256]uint16
-	UVersion         uint32
-	SzInfoTitle      [64]uint16
-	DwInfoFlags      uint32
-	GuidItem         [16]byte
-	HBalloonIcon     uintptr
 }
 
 var (
@@ -141,9 +111,8 @@ var (
 	history      []string
 	historyItems []*systray.MenuItem
 	historyMu    sync.Mutex
-	lastClip     string
-	config       Config
-	notifyHwnd   uintptr
+	lastClip string
+	config   Config
 )
 
 func log(format string, args ...interface{}) {
@@ -169,7 +138,6 @@ func getDefaultConfig() Config {
 	cfg.Hotkey.Alt = false
 	cfg.Hotkey.Key = "V"
 	cfg.HistorySize = 5
-	cfg.Notifications = true
 	cfg.TypeDelayMs = 10 // 10ms между символами для быстрой отмены
 	return cfg
 }
@@ -190,8 +158,8 @@ func loadConfig() Config {
 		return getDefaultConfig()
 	}
 
-	log("Config loaded: hotkey=%s, history_size=%d, notifications=%v",
-		formatHotkey(cfg), cfg.HistorySize, cfg.Notifications)
+	log("Config loaded: hotkey=%s, history_size=%d, type_delay=%dms",
+		formatHotkey(cfg), cfg.HistorySize, cfg.TypeDelayMs)
 	return cfg
 }
 
@@ -323,33 +291,6 @@ func startEscapeMonitor() {
 	}()
 }
 
-func showNotification(title, message string) {
-	if !config.Notifications {
-		return
-	}
-
-	var nid NOTIFYICONDATAW
-	nid.CbSize = uint32(unsafe.Sizeof(nid))
-	nid.UFlags = NIF_INFO
-	nid.DwInfoFlags = NIIF_INFO
-	nid.UVersion = NOTIFYICON_V3
-
-	// Copy title
-	titleRunes := utf16.Encode([]rune(title))
-	for i := 0; i < len(titleRunes) && i < 63; i++ {
-		nid.SzInfoTitle[i] = titleRunes[i]
-	}
-
-	// Copy message
-	msgRunes := utf16.Encode([]rune(message))
-	for i := 0; i < len(msgRunes) && i < 255; i++ {
-		nid.SzInfo[i] = msgRunes[i]
-	}
-
-	procShell_NotifyIcon.Call(NIM_MODIFY, uintptr(unsafe.Pointer(&nid)))
-	log("Notification shown: %s - %s", title, message)
-}
-
 func main() {
 	// Load config first
 	config = loadConfig()
@@ -398,6 +339,16 @@ func onReady() {
 	go clipboardMonitor()
 	log("Keyboard hook goroutine started")
 
+	// Запускаем обработчики для history items
+	for i := 0; i < config.HistorySize; i++ {
+		idx := i
+		go func() {
+			for range historyItems[idx].ClickedCh {
+				go typeFromHistory(idx)
+			}
+		}()
+	}
+
 	go func() {
 		for {
 			select {
@@ -407,16 +358,6 @@ func onReady() {
 				log("Quit requested")
 				systray.Quit()
 				return
-			default:
-				// Check history item clicks dynamically
-				for i := 0; i < config.HistorySize; i++ {
-					select {
-					case <-historyItems[i].ClickedCh:
-						go typeFromHistory(i)
-					default:
-					}
-				}
-				time.Sleep(10 * time.Millisecond)
 			}
 		}
 	}()
@@ -515,19 +456,15 @@ func typeFromHistory(index int) {
 	time.Sleep(300 * time.Millisecond) // Даём время закрыться меню
 
 	runes := []rune(text)
-	typed := 0
 	delay := time.Duration(config.TypeDelayMs) * time.Millisecond
 	for i, r := range runes {
 		if isInterrupted() {
 			log("History typing interrupted by Escape after %d chars", i)
-			showNotification("Прервано", fmt.Sprintf("Введено %d из %d символов", i, len(runes)))
 			return
 		}
 		typeChar(r)
-		typed++
 		time.Sleep(delay)
 	}
-	showNotification("Готово", fmt.Sprintf("Введено %d символов", typed))
 }
 
 func setClipboardText(text string) {
@@ -737,21 +674,16 @@ func typeClipboard() {
 
 	start := time.Now()
 	runes := []rune(text)
-	typed := 0
-
 	delay := time.Duration(config.TypeDelayMs) * time.Millisecond
 	for i, r := range runes {
 		if isInterrupted() {
 			log("Typing interrupted by Escape after %d chars", i)
-			showNotification("Прервано", fmt.Sprintf("Введено %d из %d символов", i, len(runes)))
 			return
 		}
 		typeChar(r)
-		typed++
 		time.Sleep(delay)
 	}
 	log("Typing done in %v", time.Since(start))
-	showNotification("Готово", fmt.Sprintf("Введено %d символов", typed))
 }
 
 func typeChar(r rune) uintptr {
